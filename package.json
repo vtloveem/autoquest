@@ -1,0 +1,13 @@
+{
+  "name": "autoquest-discord-bot",
+  "version": "1.0.0",
+  "description": "Bot Discord tự động làm Discord Quests",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "dependencies": {
+    "@discordjs/rest": "^2.4.0",
+    "discord.js": "^14.16.3"
+  }
+}
