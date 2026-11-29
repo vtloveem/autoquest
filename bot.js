@@ -373,32 +373,53 @@ function embedLoi(noiDung, tieuDe = '❌ Có lỗi xảy ra') {
     return embedThongBao(tieuDe, noiDung, MAU.loi);
 }
 
-// Cache kênh log hoàn toàn trong RAM (không ghi ra file JSON)
-const cacheKenhLog = new Map();
+const THU_MUC_DU_LIEU = process.env.AUTOQUEST_DATA_DIR
+    ? path.resolve(process.env.AUTOQUEST_DATA_DIR)
+    : path.join(__dirname, 'data');
+const TEP_LOG_QUEST = path.join(THU_MUC_DU_LIEU, 'logquest.json');
+
+function docCauHinh() {
+    try {
+        const duLieu = JSON.parse(fs.readFileSync(TEP_LOG_QUEST, 'utf8'));
+        return duLieu && typeof duLieu === 'object' && !Array.isArray(duLieu) ? duLieu : {};
+    } catch {
+        return {};
+    }
+}
+
+function ghiCauHinh(duLieu) {
+    fs.mkdirSync(THU_MUC_DU_LIEU, { recursive: true });
+    const tepTam = `${TEP_LOG_QUEST}.tmp`;
+    fs.writeFileSync(tepTam, JSON.stringify(duLieu, null, 2), 'utf8');
+    fs.renameSync(tepTam, TEP_LOG_QUEST);
+}
 
 function layKenhLog(guildId) {
     if (!guildId) return null;
-    return cacheKenhLog.get(String(guildId)) || null;
+    return docCauHinh()[String(guildId)] || null;
 }
 
 function datKenhLog(guildId, channelId) {
     if (!guildId || !channelId) throw new Error('Thiếu guildId hoặc channelId.');
-    const khoa = String(guildId);
-    const kenhCu = cacheKenhLog.get(khoa) || null;
-    cacheKenhLog.set(khoa, String(channelId));
+    const duLieu = docCauHinh();
+    const kenhCu = duLieu[String(guildId)] || null;
+    duLieu[String(guildId)] = String(channelId);
+    ghiCauHinh(duLieu);
     return kenhCu;
 }
 
 function xoaKenhLog(guildId) {
-    if (!guildId) return null;
-    const khoa = String(guildId);
-    const kenhCu = cacheKenhLog.get(khoa) || null;
-    cacheKenhLog.delete(khoa);
+    const duLieu = docCauHinh();
+    const kenhCu = duLieu[String(guildId)] || null;
+    if (kenhCu) {
+        delete duLieu[String(guildId)];
+        ghiCauHinh(duLieu);
+    }
     return kenhCu;
 }
 
 function tatCaKenhLog() {
-    return Array.from(cacheKenhLog.entries()).filter(([, channelId]) => Boolean(channelId));
+    return Object.entries(docCauHinh()).filter(([, channelId]) => Boolean(channelId));
 }
 
 async function chaySongSong(danhSachCongViec, gioiHan = SO_LUONG_SONG_SONG) {
@@ -473,17 +494,7 @@ class GayQuest {
         if (!han) return false;
         try { return now.getTime() > new Date(han).getTime(); } catch { return false; }
     }
-    isCompleted() {
-        if (Boolean(this.userStatus?.completed_at || this.userStatus?.completedAt)) return true;
-        const loai = this.detectTaskType();
-        if (loai) {
-            const taskProgress = this.userStatus?.progress?.[loai];
-            if (taskProgress && typeof taskProgress === 'object' && (taskProgress.completed_at || taskProgress.completedAt)) {
-                return true;
-            }
-        }
-        return false;
-    }
+    isCompleted() { return Boolean(this.userStatus?.completed_at || this.userStatus?.completedAt); }
     isEnrolled() { return Boolean(this.userStatus?.enrolled_at || this.userStatus?.enrolledAt); }
     isClaimed() {
         const trangThai = this.userStatus || {};
@@ -493,7 +504,7 @@ class GayQuest {
         if (!trangThaiMoi || typeof trangThaiMoi !== 'object') return;
         const moi = trangThaiMoi.user_status || trangThaiMoi.userStatus;
         if (moi && typeof moi === 'object') {
-            this.duLieuGoc.user_status = { ...this.userStatus, ...moi };
+            this.duLieuGoc.user_status = moi;
         } else {
             this.duLieuGoc.user_status = { ...this.userStatus, ...trangThaiMoi };
         }
@@ -537,7 +548,7 @@ class GayQuest {
         return typeof tienDo?.value === 'number' ? tienDo.value : 0;
     }
     layTienDoTuPhanHoi(phanHoi) {
-        const tienDo = phanHoi?.progress ?? phanHoi?.user_status?.progress ?? phanHoi?.userStatus?.progress;
+        const tienDo = phanHoi?.progress;
         if (!tienDo || typeof tienDo !== 'object') return null;
         const loai = this.detectTaskType();
         if (loai && typeof tienDo[loai]?.value === 'number') return tienDo[loai].value;
@@ -732,20 +743,6 @@ class GayQuestBoDieuHanh {
                 const thuongKhac = q.layPhanThuongKhac();
                 if (thuongKhac) danhSachPhanThuongKhac.add(thuongKhac);
                 hoanThanh.push(`${q.name} (đã nhận thưởng)`);
-                if (onQuestComplete) {
-                    try {
-                        await onQuestComplete({
-                            nguoiDung: this.thongTinNguoiDung,
-                            quest: { id: q.id, name: q.name, loai: q.detectTaskType() },
-                            orbs: soOrbs,
-                            thuongKhac: thuongKhac || '',
-                            daNhanThuong: true,
-                            thoiGian: new Date(),
-                        });
-                    } catch (loiLog) {
-                        console.error(`[Log Quest] Lỗi cache log: ${loiLog.message}`);
-                    }
-                }
             } else {
                 muc.trangThai = 'loi';
                 muc.ghiChu = `nhận thưởng: ${ketQuaNhan.lyDo}`;
@@ -809,8 +806,6 @@ class GayQuestBoDieuHanh {
         }
 
         this.hamGhiLog(`👤 ${this.tenNguoiDung()} đang làm ${danhSachChay.length} quest`);
-
-        const questDangChayTheoId = new Map(danhSachChay.map(q => [q.id, q]));
 
         const danhSachTacVu = danhSachChay.map((questHienTai) => async () => {
             const muc = theoId.get(questHienTai.id);
@@ -890,7 +885,7 @@ class GayQuestBoDieuHanh {
                                 thoiGian: new Date(),
                             });
                         } catch (loiLog) {
-                            console.error(`[Log Quest] Lỗi cache log: ${loiLog.message}`);
+                            console.error(`[Log Quest] Lỗi gửi log: ${loiLog.message}`);
                         }
                     }
                 } else {
@@ -921,6 +916,7 @@ class GayQuestBoDieuHanh {
         });
 
         let dangChay = true;
+        const questDangChayTheoId = new Map(danhSachChay.map(q => [q.id, q]));
         const vongCapNhat = (async () => {
             while (dangChay) {
                 for (let i = 0; i < 3 && dangChay; i++) {
@@ -935,11 +931,8 @@ class GayQuestBoDieuHanh {
                         if (['xong', 'loi', 'daNhan', 'hetHan', 'khongNhan', 'daHuy'].includes(muc.trangThai)) continue;
                         const questMoi = theoIdMoi.get(muc.id);
                         if (!questMoi) continue;
-                        // Đồng bộ trạng thái mới từ server vào quest đang chạy để solver thoát ngay khi server báo completed_at
-                        const questDangChay = questDangChayTheoId.get(muc.id);
-                        if (questDangChay && questMoi.userStatus) {
-                            questDangChay.refreshStatus(questMoi.userStatus);
-                        }
+                        const questGoc = questDangChayTheoId.get(muc.id);
+                        if (questGoc && questMoi.userStatus) questGoc.refreshStatus(questMoi.userStatus);
                         const phanTramMoi = this.tinhPhanTram(questMoi);
                         if (phanTramMoi !== muc.phanTram) {
                             muc.phanTram = phanTramMoi;
@@ -1038,7 +1031,7 @@ async function xuLyDatLogQuest(guild, user, kenh) {
         `**Kênh log:** ${kenh}`,
         `**Server:** ${guild.name}`,
         '',
-        'Từ bây giờ, mỗi khi hoàn thành quest, bot sẽ cache log trong phiên và gửi vào kênh này khi kết thúc phiên (sau đó tự clear cache).',
+        'Từ bây giờ, mỗi khi có người hoàn thành quest, bot sẽ gửi **1 embed** thông báo vào kênh này.',
         'Mỗi server chỉ giữ **1 kênh log** — đặt kênh mới thì kênh cũ tự bị thay thế.',
         kenhCu && String(kenhCu) !== String(kenh.id) ? `\n♻️ Kênh log cũ (<#${kenhCu}>) đã được thay thế.` : '',
     ].filter(Boolean).join('\n');
@@ -1191,9 +1184,7 @@ async function xuLyChayQuest(tuongTac) {
     const runId = randomUUID();
     const tinHieu = new TinHieuHuy();
     const chuSoHuu = String(tuongTac.user.id);
-    // Cache log trong bộ nhớ theo phiên chạy, sẽ gửi và clear sạch khi phiên kết thúc
-    const cacheLogPhien = [];
-    cacLanChay.set(runId, { chuSoHuu, tinHieu, cacheLog: cacheLogPhien, batDau: new Date() });
+    cacLanChay.set(runId, { chuSoHuu, tinHieu, batDau: new Date() });
 
     const boNutHuy = (trangThai) => {
         if (trangThai.ketThuc || trangThai.biHuy) return [];
@@ -1224,9 +1215,6 @@ async function xuLyChayQuest(tuongTac) {
     try {
         const ketQua = await boDieuHanh.chayTuDongToanBo({
             onStatus: boGui.capNhat,
-            onQuestComplete: (duLieuLog) => {
-                cacheLogPhien.push(duLieuLog);
-            },
             tinHieu,
         });
         await boGui.choXong();
@@ -1239,14 +1227,7 @@ async function xuLyChayQuest(tuongTac) {
         await guiThem({ embeds: [embedLoiHeThong] }).catch(() => { });
         await boGui.ketThucLog(embedLoiHeThong);
     } finally {
-        try {
-            for (const itemLog of cacheLogPhien) {
-                await phatLogQuest(itemLog).catch(() => { });
-            }
-        } finally {
-            cacheLogPhien.length = 0;
-            cacLanChay.delete(runId);
-        }
+        cacLanChay.delete(runId);
     }
 }
 
@@ -1383,7 +1364,7 @@ Object.assign(module.exports, {
         thanhTienDo,
         layThuongCuaQuest,
         laChuSoHuuToken,
-        cacheKenhLog,
+        docCauHinh,
         layKenhLog,
         datKenhLog,
         xoaKenhLog,
