@@ -1,10 +1,8 @@
 # AutoQuest Discord Bot
 
-Bot Discord tự động nhận, hoàn thành và nhận thưởng Discord Quests theo thời gian thực.
+SOURCE CODE BOT DISCORD AUTO QUEST GAY.
 
-**Make by:** `vtloveem.xyz`  
-**Discord:** `vtloveem.xyz`
-
+Source được PUBLIC và miễn phí 100% tuyệt đối không trao đổi/buôn bán dưới mọi hình thức hoặc bạn bị gay
 ---
 
 ## Tính năng hỗ trợ
@@ -63,3 +61,4 @@ autoquest-discord-bot/
 
 - **Make by:** `vtloveem.xyz`
 - **Discord:** `vtloveem.xyz`
+- **NẾU BẠN SKID SOURCE VỀ ĐỂ SHARE THÌ PLS CRE HOẶC BẠN SẼ BỊ GAY**
