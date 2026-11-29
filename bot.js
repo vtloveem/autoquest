@@ -473,7 +473,17 @@ class GayQuest {
         if (!han) return false;
         try { return now.getTime() > new Date(han).getTime(); } catch { return false; }
     }
-    isCompleted() { return Boolean(this.userStatus?.completed_at || this.userStatus?.completedAt); }
+    isCompleted() {
+        if (Boolean(this.userStatus?.completed_at || this.userStatus?.completedAt)) return true;
+        const loai = this.detectTaskType();
+        if (loai) {
+            const taskProgress = this.userStatus?.progress?.[loai];
+            if (taskProgress && typeof taskProgress === 'object' && (taskProgress.completed_at || taskProgress.completedAt)) {
+                return true;
+            }
+        }
+        return false;
+    }
     isEnrolled() { return Boolean(this.userStatus?.enrolled_at || this.userStatus?.enrolledAt); }
     isClaimed() {
         const trangThai = this.userStatus || {};
@@ -483,7 +493,7 @@ class GayQuest {
         if (!trangThaiMoi || typeof trangThaiMoi !== 'object') return;
         const moi = trangThaiMoi.user_status || trangThaiMoi.userStatus;
         if (moi && typeof moi === 'object') {
-            this.duLieuGoc.user_status = moi;
+            this.duLieuGoc.user_status = { ...this.userStatus, ...moi };
         } else {
             this.duLieuGoc.user_status = { ...this.userStatus, ...trangThaiMoi };
         }
@@ -527,7 +537,7 @@ class GayQuest {
         return typeof tienDo?.value === 'number' ? tienDo.value : 0;
     }
     layTienDoTuPhanHoi(phanHoi) {
-        const tienDo = phanHoi?.progress;
+        const tienDo = phanHoi?.progress ?? phanHoi?.user_status?.progress ?? phanHoi?.userStatus?.progress;
         if (!tienDo || typeof tienDo !== 'object') return null;
         const loai = this.detectTaskType();
         if (loai && typeof tienDo[loai]?.value === 'number') return tienDo[loai].value;
@@ -800,6 +810,8 @@ class GayQuestBoDieuHanh {
 
         this.hamGhiLog(`👤 ${this.tenNguoiDung()} đang làm ${danhSachChay.length} quest`);
 
+        const questDangChayTheoId = new Map(danhSachChay.map(q => [q.id, q]));
+
         const danhSachTacVu = danhSachChay.map((questHienTai) => async () => {
             const muc = theoId.get(questHienTai.id);
             const loaiNhiemVu = questHienTai.detectTaskType();
@@ -923,6 +935,11 @@ class GayQuestBoDieuHanh {
                         if (['xong', 'loi', 'daNhan', 'hetHan', 'khongNhan', 'daHuy'].includes(muc.trangThai)) continue;
                         const questMoi = theoIdMoi.get(muc.id);
                         if (!questMoi) continue;
+                        // Đồng bộ trạng thái mới từ server vào quest đang chạy để solver thoát ngay khi server báo completed_at
+                        const questDangChay = questDangChayTheoId.get(muc.id);
+                        if (questDangChay && questMoi.userStatus) {
+                            questDangChay.refreshStatus(questMoi.userStatus);
+                        }
                         const phanTramMoi = this.tinhPhanTram(questMoi);
                         if (phanTramMoi !== muc.phanTram) {
                             muc.phanTram = phanTramMoi;

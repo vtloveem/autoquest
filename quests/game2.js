@@ -1,5 +1,7 @@
 const { taoKetNoiDiscord, USER_AGENT, taoClientProps, layBuildNumberMoiNhat, lamSachToken } = require('../bot');
 const THOI_GIAN_CHO_MANG = 15000;
+const CHU_KY_HEARTBEAT_MS = 15000;
+const SO_LAN_CHOT_TOI_DA = 5;
 
 function choCoTheHuy(ms, tinHieu) {
     if (typeof tinHieu?.cho === 'function') return tinHieu.cho(ms);
@@ -20,12 +22,14 @@ class GayQuestChoiGameDiscord {
         return typeof loaiNhiemVu === 'string'
             && (loaiNhiemVu.toUpperCase().includes('ACTIVITY') || loaiNhiemVu === 'STREAM_ON_DESKTOP');
     }
+
     async lamNhiemVu(thongTinQuest, tinHieu) {
         const tenNhiemVu = thongTinQuest.name;
         const thoiGianMucTieu = Math.max(0, Number(thongTinQuest.getTarget()) || 0);
         let tienDoHienTai = Math.max(0, Number(thongTinQuest.getProgress()) || 0);
         this.hamGhiLog(`[Game Discord] Bắt đầu hoạt động: ${tenNhiemVu} (Mục tiêu: ${thoiGianMucTieu}s | Hiện tại: ${tienDoHienTai}s)`);
         const ketNoi = taoKetNoiDiscord(this.tokenNguoiDung);
+
         if (!thongTinQuest.isEnrolled()) {
             try {
                 const resEnroll = await ketNoi.post(`/quests/${thongTinQuest.id}/enroll`, {
@@ -34,31 +38,58 @@ class GayQuestChoiGameDiscord {
                 thongTinQuest.refreshStatus(resEnroll);
             } catch { }
         }
+
         const khoaPhatLuong = 'call:0:1';
         const docTienDo = (payload) => {
             if (typeof thongTinQuest.layTienDoTuPhanHoi === 'function') {
                 return thongTinQuest.layTienDoTuPhanHoi(payload);
             }
-            return payload?.progress?.[thongTinQuest.detectTaskType?.()]?.value ?? null;
+            const prog = payload?.progress ?? payload?.user_status?.progress ?? payload?.userStatus?.progress;
+            return prog?.[thongTinQuest.detectTaskType?.()]?.value ?? null;
         };
+
         const guiHeartbeat = (terminal) => ketNoi.post(`/quests/${thongTinQuest.id}/heartbeat`, {
             body: { stream_key: khoaPhatLuong, terminal },
         });
 
+        const dongBoTuServer = async () => {
+            try {
+                const phanHoi = await ketNoi.get('/quests/@me');
+                const questMoi = (phanHoi?.quests || []).find((q) => q.id === thongTinQuest.id);
+                if (questMoi?.user_status) {
+                    thongTinQuest.refreshStatus(questMoi.user_status);
+                    const td = Number(thongTinQuest.getProgress());
+                    if (Number.isFinite(td)) tienDoHienTai = Math.max(tienDoHienTai, td);
+                }
+            } catch { }
+        };
+
         let soLuotGui = 0;
+        let soLuotKhongTang = 0;
+        let soLanChot = 0;
         const soGiayCanCay = Math.max(0, thoiGianMucTieu - tienDoHienTai);
-        const soLuotToiDa = Math.ceil(soGiayCanCay / 5) + 60;
+        const soLuotToiDa = Math.ceil(soGiayCanCay / 15) + 45;
         const ketThucDoHuy = () => {
             this.hamGhiLog(`[Game Discord] Đã hủy quest: ${tenNhiemVu}`);
             return { thanhCong: false, daHuy: true, thongBao: 'Đã hủy theo yêu cầu' };
         };
+
         while (!thongTinQuest.isCompleted() && soLuotGui < soLuotToiDa) {
             if (tinHieu?.daHuy) return ketThucDoHuy();
             try {
                 const ketQua = await guiHeartbeat(false);
                 thongTinQuest.refreshStatus(ketQua);
                 const tienDo = docTienDo(ketQua);
-                if (typeof tienDo === 'number') tienDoHienTai = tienDo;
+                if (typeof tienDo === 'number') {
+                    if (tienDo > tienDoHienTai) {
+                        tienDoHienTai = tienDo;
+                        soLuotKhongTang = 0;
+                    } else {
+                        soLuotKhongTang++;
+                    }
+                } else {
+                    soLuotKhongTang++;
+                }
                 if (ketQua?.completed_at || thongTinQuest.isCompleted() || (typeof tienDo === 'number' && tienDo >= thoiGianMucTieu)) {
                     break;
                 }
@@ -66,24 +97,52 @@ class GayQuestChoiGameDiscord {
                 this.hamGhiLog(`[Game Discord] Lỗi heartbeat: ${loi.message}`);
                 const noiDungLoi = String(loi.message || '').toLowerCase();
                 if (noiDungLoi.includes('403') || noiDungLoi.includes('404') || noiDungLoi.includes('hết hạn')) break;
-                if (!(await choCoTheHuy(2000, tinHieu))) return ketThucDoHuy();
+                const choLoi = noiDungLoi.includes('429') ? 6000 : 3000;
+                if (!(await choCoTheHuy(choLoi, tinHieu))) return ketThucDoHuy();
+                soLuotGui++;
+                continue;
             }
+
             if (thongTinQuest.isCompleted()) break;
-            const doTreNgauNhien = Math.floor(Math.random() * 400) + 100;
-            if (!(await choCoTheHuy(4500 + doTreNgauNhien, tinHieu))) return ketThucDoHuy();
+
+            // Chống treo 99%: nếu gần đích mà tiến độ đứng yên >= 3 nhịp -> flush terminal: true và đồng bộ server
+            const ganDich = tienDoHienTai >= Math.max(0, thoiGianMucTieu - 15);
+            if (ganDich && soLuotKhongTang >= 3) {
+                soLanChot++;
+                try {
+                    const ketQuaChot = await guiHeartbeat(true);
+                    thongTinQuest.refreshStatus(ketQuaChot);
+                } catch { }
+                if (!(await choCoTheHuy(1500, tinHieu))) return ketThucDoHuy();
+                await dongBoTuServer();
+                if (thongTinQuest.isCompleted() || tienDoHienTai >= thoiGianMucTieu) break;
+                soLuotKhongTang = 0;
+                if (soLanChot >= SO_LAN_CHOT_TOI_DA) break;
+            }
+
+            const doTreNgauNhien = Math.floor(Math.random() * 500) + 200;
+            if (!(await choCoTheHuy(CHU_KY_HEARTBEAT_MS + doTreNgauNhien, tinHieu))) return ketThucDoHuy();
             soLuotGui++;
         }
+
         if (tinHieu?.daHuy) return ketThucDoHuy();
+
         try {
             const ketQuaKetThuc = await guiHeartbeat(true);
             thongTinQuest.refreshStatus(ketQuaKetThuc);
         } catch { }
+
+        if (!thongTinQuest.isCompleted()) {
+            if (!(await choCoTheHuy(1500, tinHieu))) return ketThucDoHuy();
+            await dongBoTuServer();
+        }
+
         const daXong = thongTinQuest.isCompleted() || tienDoHienTai >= thoiGianMucTieu;
         return {
             thanhCong: daXong,
             thongBao: daXong
                 ? `Đã hoàn thành hoạt động Discord: ${tenNhiemVu}`
-                : `Chưa hoàn thành hoạt động Discord (${soLuotGui}/${soLuotToiDa} lượt): ${tenNhiemVu}`,
+                : `Chưa hoàn thành hoạt động Discord (${Math.floor(tienDoHienTai)}/${thoiGianMucTieu}s): ${tenNhiemVu}`,
         };
     }
 }
@@ -105,9 +164,11 @@ class GayQuestHoatDongNhung {
         }
         return hetGio;
     }
+
     kiemTraHoTro(loaiNhiemVu) {
         return loaiNhiemVu === 'ACHIEVEMENT_IN_ACTIVITY' || loaiNhiemVu === 'LAUNCH_ACTIVITY';
     }
+
     layMaUngDung(thongTinQuest) {
         const dsTasks = thongTinQuest.getTasks ? thongTinQuest.getTasks() : (thongTinQuest.config?.task_config_v2?.tasks || thongTinQuest.config?.task_config?.tasks);
         const taskHoatDong = dsTasks?.ACHIEVEMENT_IN_ACTIVITY || dsTasks?.LAUNCH_ACTIVITY;
@@ -128,6 +189,7 @@ class GayQuestHoatDongNhung {
         if (thongTinQuest.config?.applicationId) return String(thongTinQuest.config.applicationId);
         return null;
     }
+
     async taoSuperProps() {
         const props = typeof taoClientProps === 'function' ? taoClientProps() : {};
         try {
@@ -135,6 +197,7 @@ class GayQuestHoatDongNhung {
         } catch { }
         return Buffer.from(JSON.stringify(props)).toString('base64');
     }
+
     async layMaUyQuyen(tokenNguoiDung, maUngDung, redirectUri = null) {
         let urlUyQuyen = `https://discord.com/api/v9/oauth2/authorize?client_id=${maUngDung}&response_type=code&scope=identify`;
         if (redirectUri) {
@@ -185,6 +248,7 @@ class GayQuestHoatDongNhung {
         }
         throw new Error(`Không thể lấy mã ủy quyền code từ Discord (HTTP ${phanHoi.status})${duLieuText ? ': ' + duLieuText.slice(0, 200) : ''}`);
     }
+
     async doiTokenTroChoi(maUngDung, maUyQuyen, maNhiemVu) {
         const urlTroChoi = `https://${maUngDung}.discordsays.com/.proxy/acf/authorize`;
         const phanHoi = await fetch(urlTroChoi, {
@@ -216,6 +280,7 @@ class GayQuestHoatDongNhung {
         }
         return tokenTroChoi;
     }
+
     async guiTienDoThanhTich(maUngDung, maNhiemVu, tokenTroChoi, tienDoMucTieu) {
         const urlTienDo = `https://${maUngDung}.discordsays.com/.proxy/acf/quest/progress`;
         const phanHoi = await fetch(urlTienDo, {
@@ -239,6 +304,7 @@ class GayQuestHoatDongNhung {
         }
         return true;
     }
+
     async thuHoiUyQuyen(tokenNguoiDung, maUngDung) {
         try {
             const urlThuHoi = `https://discord.com/api/v9/oauth2/tokens/${maUngDung}`;
@@ -259,6 +325,7 @@ class GayQuestHoatDongNhung {
             return false;
         }
     }
+
     async lamNhiemVu(thongTinQuest, tinHieu) {
         const tenNhiemVu = thongTinQuest.name;
         this._tinHieu = tinHieu || null;
@@ -287,32 +354,43 @@ class GayQuestHoatDongNhung {
             let tokenTroChoi = null;
             try {
                 tokenTroChoi = await this.doiTokenTroChoi(maUngDung, maUyQuyen, thongTinQuest.id);
-            } catch (loiDoi) {
+            } catch {
                 maUyQuyen = await this.layMaUyQuyen(this.tokenNguoiDung, maUngDung, `https://${maUngDung}.discordsays.com`);
                 tokenTroChoi = await this.doiTokenTroChoi(maUngDung, maUyQuyen, thongTinQuest.id);
             }
-            this.hamGhiLog(`[Hoạt động Discord] Đang xác thực phiên trò chơi thành công.`);
+            this.hamGhiLog(`[Hoạt động Discord] Đã xác thực phiên trò chơi thành công.`);
             if (tinHieu?.daHuy) return ketThucDoHuy();
             this.hamGhiLog(`[Hoạt động Discord] Đang gửi chốt tiến độ thành tích (${tienDoMucTieu}/${tienDoMucTieu})...`);
             await this.guiTienDoThanhTich(maUngDung, thongTinQuest.id, tokenTroChoi, tienDoMucTieu);
             this.hamGhiLog(`[Hoạt động Discord] Gửi tiến độ thành tích thành công!`);
             await this.thuHoiUyQuyen(this.tokenNguoiDung, maUngDung);
+
             const ketNoi = taoKetNoiDiscord(this.tokenNguoiDung);
-            try {
-                const phanHoi = await ketNoi.get('/quests/@me');
-                const questMoi = (phanHoi.quests || []).find(q => q.id === thongTinQuest.id);
-                if (questMoi && questMoi.user_status) {
-                    thongTinQuest.refreshStatus(questMoi.user_status);
+            for (let lan = 0; lan < 2; lan++) {
+                if (!(await choCoTheHuy(1500, tinHieu))) return ketThucDoHuy();
+                try {
+                    const phanHoi = await ketNoi.get('/quests/@me');
+                    const questMoi = (phanHoi.quests || []).find(q => q.id === thongTinQuest.id);
+                    if (questMoi && questMoi.user_status) {
+                        thongTinQuest.refreshStatus(questMoi.user_status);
+                    }
+                    if (thongTinQuest.isCompleted()) break;
+                } catch (loiLamMoi) {
+                    this.hamGhiLog(`[Hoạt động Discord] Lỗi cập nhật trạng thái sau khi nộp tiến độ: ${loiLamMoi.message}`);
                 }
-            } catch (loiLamMoi) {
-                this.hamGhiLog(`[Hoạt động Discord] Lỗi cập nhật trạng thái sau khi nộp tiến độ: ${loiLamMoi.message}`);
             }
+
             if (thongTinQuest.isCompleted()) {
                 this.hamGhiLog(`[Hoạt động Discord] Đã hoàn thành 100% nhiệm vụ: ${tenNhiemVu}`);
             } else {
                 this.hamGhiLog(`[Hoạt động Discord] Đã gửi tiến độ hoàn tất cho ${tenNhiemVu}.`);
             }
-            return { thanhCong: true, thongBao: thongTinQuest.isCompleted() ? ('Đã hoàn thành 100% nhiệm vụ: ' + tenNhiemVu) : ('Đã gửi tiến độ hoàn tất cho ' + tenNhiemVu) };
+            return {
+                thanhCong: true,
+                thongBao: thongTinQuest.isCompleted()
+                    ? ('Đã hoàn thành 100% nhiệm vụ: ' + tenNhiemVu)
+                    : ('Đã gửi tiến độ hoàn tất cho ' + tenNhiemVu)
+            };
         } catch (loi) {
             if (this._tinHieu?.daHuy) return ketThucDoHuy();
             this.hamGhiLog(`[Hoạt động Discord] Lỗi khi thực hiện nhiệm vụ ${tenNhiemVu}: ${loi.message}`);
