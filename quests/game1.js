@@ -1,6 +1,4 @@
 const { taoKetNoiDiscord } = require('../bot');
-const CHU_KY_HEARTBEAT_MS = 15000;
-const SO_LAN_CHOT_TOI_DA = 5;
 
 function choCoTheHuy(ms, tinHieu) {
     if (typeof tinHieu?.cho === 'function') return tinHieu.cho(ms);
@@ -12,11 +10,9 @@ class GayQuestChoiGameMayTinh {
         this.tokenNguoiDung = tokenNguoiDung;
         this.hamGhiLog = hamGhiLog;
     }
-
     kiemTraHoTro(loaiNhiemVu) {
         return loaiNhiemVu === 'PLAY_ON_DESKTOP';
     }
-
     layMaUngDung(thongTinQuest) {
         const danhSachTacVu = typeof thongTinQuest.getTasks === 'function'
             ? thongTinQuest.getTasks()
@@ -28,7 +24,6 @@ class GayQuestChoiGameMayTinh {
             ?? thongTinQuest.config?.applicationId
             ?? null;
     }
-
     async lamNhiemVu(thongTinQuest, tinHieu) {
         const tenNhiemVu = thongTinQuest.name;
         const thoiGianMucTieu = Math.max(1, Number(thongTinQuest.getTarget()) || 0);
@@ -39,111 +34,89 @@ class GayQuestChoiGameMayTinh {
         if (!maUngDung) {
             return { thanhCong: false, thongBao: 'Không xác định được application_id của quest.' };
         }
-
         const docTienDo = (payload) => {
             if (typeof thongTinQuest.layTienDoTuPhanHoi === 'function') {
                 return thongTinQuest.layTienDoTuPhanHoi(payload);
             }
-            const prog = payload?.progress ?? payload?.user_status?.progress ?? payload?.userStatus?.progress;
-            return prog?.PLAY_ON_DESKTOP?.value ?? null;
+            return payload?.progress?.PLAY_ON_DESKTOP?.value ?? null;
         };
-
         const guiHeartbeat = (terminal) => ketNoi.post(`/quests/${thongTinQuest.id}/heartbeat`, {
             body: { application_id: maUngDung, terminal },
         });
 
-        const dongBoTuServer = async () => {
-            try {
-                const phanHoi = await ketNoi.get('/quests/@me');
-                const questMoi = (phanHoi?.quests || []).find((q) => q.id === thongTinQuest.id);
-                if (questMoi?.user_status) {
-                    thongTinQuest.refreshStatus(questMoi.user_status);
-                    const td = Number(thongTinQuest.getProgress());
-                    if (Number.isFinite(td)) tienDoHienTai = Math.max(tienDoHienTai, td);
-                }
-            } catch { }
-        };
-
-        const ketThucDoHuy = () => {
-            this.hamGhiLog(`[Game Máy Tính] Đã hủy quest: ${tenNhiemVu}`);
-            return { thanhCong: false, daHuy: true, thongBao: 'Đã hủy theo yêu cầu' };
-        };
-
         let soLuotGui = 0;
-        let soLuotKhongTang = 0;
-        let soLanChot = 0;
+        let soLanKhongTang = 0;
         const soGiayCanCay = Math.max(0, thoiGianMucTieu - tienDoHienTai);
-        const soLuotToiDa = Math.ceil(soGiayCanCay / 15) + 45;
-
+        const soLuotToiDa = Math.ceil(soGiayCanCay / 10) + 15;
         while (!thongTinQuest.isCompleted() && soLuotGui < soLuotToiDa) {
-            if (tinHieu?.daHuy) return ketThucDoHuy();
+            if (tinHieu?.daHuy) {
+                this.hamGhiLog(`[Game Máy Tính] Đã hủy quest: ${tenNhiemVu}`);
+                return { thanhCong: false, daHuy: true, thongBao: 'Đã hủy theo yêu cầu' };
+            }
+            const tienDoTruoc = tienDoHienTai;
             try {
                 const ketQua = await guiHeartbeat(false);
                 thongTinQuest.refreshStatus(ketQua);
                 const tienDo = docTienDo(ketQua);
                 if (typeof tienDo === 'number') {
-                    if (tienDo > tienDoHienTai) {
-                        tienDoHienTai = tienDo;
-                        soLuotKhongTang = 0;
-                    } else {
-                        soLuotKhongTang++;
-                    }
+                    tienDoHienTai = Math.max(tienDoHienTai, tienDo);
                     if (tienDoHienTai >= thoiGianMucTieu) break;
+                }
+                if (tienDoHienTai > tienDoTruoc) {
+                    soLanKhongTang = 0;
                 } else {
-                    soLuotKhongTang++;
+                    soLanKhongTang++;
+                }
+                if ((tienDoHienTai >= thoiGianMucTieu * 0.95 && soLanKhongTang >= 3) || soLanKhongTang >= 8) {
+                    try {
+                        const ketQuaChot = await guiHeartbeat(true);
+                        thongTinQuest.refreshStatus(ketQuaChot);
+                        const tienDoChot = docTienDo(ketQuaChot);
+                        if (typeof tienDoChot === 'number') tienDoHienTai = Math.max(tienDoHienTai, tienDoChot);
+                    } catch { }
+                    break;
                 }
             } catch (loi) {
+                soLanKhongTang++;
                 this.hamGhiLog(`[Game Máy Tính] Lỗi heartbeat: ${loi.message}`);
                 const noiDungLoi = String(loi.message || '').toLowerCase();
-                if (noiDungLoi.includes('403') || noiDungLoi.includes('404') || noiDungLoi.includes('hết hạn')) break;
-                const choLoi = noiDungLoi.includes('429') ? 6000 : 3000;
-                if (!(await choCoTheHuy(choLoi, tinHieu))) return ketThucDoHuy();
-                soLuotGui++;
-                continue;
+                if (noiDungLoi.includes('403') || noiDungLoi.includes('404') || noiDungLoi.includes('hết hạn') || soLanKhongTang >= 8) break;
+                if (!(await choCoTheHuy(3000, tinHieu))) {
+                    return { thanhCong: false, daHuy: true, thongBao: 'Đã hủy theo yêu cầu' };
+                }
             }
-
             if (thongTinQuest.isCompleted()) break;
-
-            // Xử lý chống treo 99%: nếu gần đích mà tiến độ đứng yên >= 3 nhịp -> gửi terminal: true để flush và kiểm tra server
-            const ganDich = tienDoHienTai >= Math.max(0, thoiGianMucTieu - 15);
-            if (ganDich && soLuotKhongTang >= 3) {
-                soLanChot++;
-                try {
-                    const ketQuaChot = await guiHeartbeat(true);
-                    thongTinQuest.refreshStatus(ketQuaChot);
-                } catch { }
-                if (!(await choCoTheHuy(1500, tinHieu))) return ketThucDoHuy();
-                await dongBoTuServer();
-                if (thongTinQuest.isCompleted() || tienDoHienTai >= thoiGianMucTieu) break;
-                soLuotKhongTang = 0;
-                if (soLanChot >= SO_LAN_CHOT_TOI_DA) break;
-            }
-
             const doTreNgauNhien = Math.floor(Math.random() * 500) + 200;
-            if (!(await choCoTheHuy(CHU_KY_HEARTBEAT_MS + doTreNgauNhien, tinHieu))) return ketThucDoHuy();
+            if (!(await choCoTheHuy(10500 + doTreNgauNhien, tinHieu))) {
+                this.hamGhiLog(`[Game Máy Tính] Đã hủy quest: ${tenNhiemVu}`);
+                return { thanhCong: false, daHuy: true, thongBao: 'Đã hủy theo yêu cầu' };
+            }
             soLuotGui++;
         }
-
-        if (tinHieu?.daHuy) return ketThucDoHuy();
-
+        if (tinHieu?.daHuy) {
+            this.hamGhiLog(`[Game Máy Tính] Đã hủy quest: ${tenNhiemVu}`);
+            return { thanhCong: false, daHuy: true, thongBao: 'Đã hủy theo yêu cầu' };
+        }
         try {
             const ketQuaKetThuc = await guiHeartbeat(true);
             thongTinQuest.refreshStatus(ketQuaKetThuc);
+            const tienDoCuoi = docTienDo(ketQuaKetThuc);
+            if (typeof tienDoCuoi === 'number') tienDoHienTai = Math.max(tienDoHienTai, tienDoCuoi);
         } catch { }
-
         if (!thongTinQuest.isCompleted()) {
-            if (!(await choCoTheHuy(1500, tinHieu))) return ketThucDoHuy();
-            await dongBoTuServer();
+            try {
+                const ds = await ketNoi.get('/quests/@me');
+                const capNhat = (ds?.quests || []).find(q => q.id === thongTinQuest.id);
+                if (capNhat) thongTinQuest.refreshStatus(capNhat);
+            } catch { }
         }
-
         const daXong = thongTinQuest.isCompleted() || tienDoHienTai >= thoiGianMucTieu;
         return {
             thanhCong: daXong,
             thongBao: daXong
                 ? `Đã hoàn thành chơi game PC: ${tenNhiemVu}`
-                : `Chưa hoàn thành game PC (${Math.floor(tienDoHienTai)}/${thoiGianMucTieu}s): ${tenNhiemVu}`,
+                : `Chưa hoàn thành game PC (${soLuotGui}/${soLuotToiDa} lượt): ${tenNhiemVu}`,
         };
     }
 }
-
 module.exports = { GayQuestChoiGameMayTinh };
