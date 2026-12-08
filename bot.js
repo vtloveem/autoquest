@@ -6,7 +6,8 @@ const { REST, DefaultRestOptions } = require('@discordjs/rest');
 function phanTichNoiDungEnv(noiDung) {
     const ketQua = {};
     if (!noiDung) return ketQua;
-    for (const dongGoc of String(noiDung).split(/\r?\n/)) {
+    const noiDungSach = String(noiDung).replace(/^\uFEFF/, '');
+    for (const dongGoc of noiDungSach.split(/\r?\n/)) {
         const dong = dongGoc.trim();
         if (!dong || dong.startsWith('#')) continue;
         const viTriBang = dong.indexOf('=');
@@ -18,6 +19,8 @@ function phanTichNoiDungEnv(noiDung) {
             (giaTri.startsWith("'") && giaTri.endsWith("'"))
         ) {
             giaTri = giaTri.slice(1, -1);
+        } else {
+            giaTri = giaTri.replace(/\s+#.*$/, '').trim();
         }
         ketQua[khoa] = giaTri;
     }
@@ -33,7 +36,7 @@ function napEnv(duongDan = path.join(__dirname, '.env')) {
     }
     const bien = phanTichNoiDungEnv(noiDung);
     for (const [khoa, giaTri] of Object.entries(bien)) {
-        if (process.env[khoa] === undefined) process.env[khoa] = giaTri;
+        if (process.env[khoa] === undefined || process.env[khoa] === '') process.env[khoa] = giaTri;
     }
     return bien;
 }
@@ -1318,12 +1321,15 @@ clientDiscord.on('messageCreate', async (tinNhan) => {
 });
 
 async function khoiDongBot() {
-    if (!MA_TOKEN_BOT) {
-        throw new Error('Thiếu DISCORD_BOT_TOKEN. Hãy điền token vào file .env.');
+    if (!MA_TOKEN_BOT || MA_TOKEN_BOT === 'YOUR_BOT_TOKEN') {
+        throw new Error('Thiếu DISCORD_BOT_TOKEN hợp lệ. Hãy thay YOUR_BOT_TOKEN bằng Bot Token thật trong file .env.');
     }
     try {
         await clientDiscord.login(MA_TOKEN_BOT);
     } catch (loi) {
+        if (String(loi?.message || '').toLowerCase().includes('invalid token')) {
+            throw new Error('Token bot không hợp lệ. Hãy kiểm tra lại Bot Token (Developer Portal > Bot > Reset Token), không dùng User Token/Client Secret và nhớ lưu file .env.');
+        }
         if (!laLoiIntent(loi) || !clientDiscord.options.intents.has(GatewayIntentBits.MessageContent)) {
             throw loi;
         }
